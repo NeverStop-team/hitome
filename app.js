@@ -55,12 +55,12 @@ async function readText(w,c,progress,preferJapanese=false){
  progress(1);return {text:best.text||'',confidence:best.confidence,score:textScore(best,preferJapanese),alternatives,suspicious:preferJapanese&&latin.test(best.text||'')};
 }
 
-async function readFrame(c,progress){if(isPaddle())return HitomePaddle.read(c,progress,status);let w=await getWorker();if(isText())return readText(w,c,progress,mode()==='japanese');let recognize=async(im,kind,psm=7)=>{await w.setParameters({tessedit_pageseg_mode:String(psm),tessedit_char_blacklist:'',tessedit_char_whitelist:kind==='date'?'0123456789/.-':kind==='weekday'?'月火水木金土日':kind==='time'?'0123456789:-~':''});return (await w.recognize(cellCanvas(im))).data;};
+async function readFrame(c,progress){if(isPaddle())return HitomePaddle.read(c,progress,status,glareInfo(HitomeScan.measure(c)).likely);let w=await getWorker();if(isText())return readText(w,c,progress,mode()==='japanese');let recognize=async(im,kind,psm=7)=>{await w.setParameters({tessedit_pageseg_mode:String(psm),tessedit_char_blacklist:'',tessedit_char_whitelist:kind==='date'?'0123456789/.-':kind==='weekday'?'月火水木金土日':kind==='time'?'0123456789:-~':''});return (await w.recognize(cellCanvas(im))).data;};
 let result=await HitomeOCR.scan(pixels(c),recognize,progress);if(result?.rows?.length)return {rows:result.rows};return readText(w,c,progress,false);}
 function preview(c){c.toBlob(b=>{if(!b)return;if(previewUrl)URL.revokeObjectURL(previewUrl);previewUrl=URL.createObjectURL(b);$('preview').src=previewUrl;$('preview').hidden=false;},'image/jpeg',.92)}
 async function recognizeFrames(list){if(busy||!list||(Array.isArray(list)&&!list.length))return;lock(true);try{if(typeof list==='function'){status('撮影完了。保存した画像を準備しています…');await new Promise(resolve=>{let timer=setTimeout(resolve,100);if(typeof requestAnimationFrame==='function')requestAnimationFrame(()=>requestAnimationFrame(()=>{clearTimeout(timer);resolve();}));});list=list();}status('認識エンジンを準備中…');if(isPaddle()){if(worker){await worker.terminate().catch(()=>{});worker=null;workerLang='';}}else{await HitomePaddle.dispose();await getWorker();}let results=[];for(let i=0;i<list.length;i++){status('画像 '+(i+1)+' / '+list.length+' を解析中…');let r=await readFrame(list[i],p=>{$('progress').value=(i+p)/list.length;status((isText()?'文字を読み取り中 ':'予定表を読み取り中 ')+Math.round((i+p)/list.length*100)+'%')});results.push(r);}
 let tables=results.filter(r=>r.rows?.length);if(tables.length){let rows=tables[0].rows;if(tables.length>1)rows=HitomeScan.merge(rows,tables[1].rows);$('alternatives').hidden=true;$('raw').value=['日付 | 曜日 | 時間 | 内容 | 場所 | メモ',...rows.map(r=>[r.date||'?',r.weekday||'?',r.start?(r.start+(r.end?'–'+r.end:'')):'?',r.title||'?',r.location,r.memo].map(x=>String(x||'').replace(/\|/g,'｜')).join(' | '))].join('\n');extract();rows.forEach((r,i)=>{if(events[i]&&r.needsReview)events[i].needsReview=true});render();status(rows.length+'件を認識しました。'+(tables.length>1?'2枚の結果を照合しました。':'')+' 内容を確認してください。');}
-else{let best=results.reduce((a,b)=>(b.score??-Infinity)>(a.score??-Infinity)?b:a);$('raw').value=best.text||'';$('alternatives').textContent=best.alternatives?.length?'別の認識候補（原稿と照合）：\n'+best.alternatives.join('\n────────\n'):'';$('alternatives').hidden=!best.alternatives?.length;if(!isText())extract();$('rawDetails').open=true;let low=best.suspicious||!best.text?.trim()||Number(best.confidence)<55||(mode()==='japanese'&&!/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(best.text));status((isPaddle()?'PaddleOCR：':'')+(low?'文字を正確に読み取れなかった可能性があります。原稿と照合してください。':isText()?'文字を読み取りました。認識結果を確認してください。':'通常の文字認識を行いました。結果を確認してください。'));}}
+else{let best=results.reduce((a,b)=>(b.score??-Infinity)>(a.score??-Infinity)?b:a);if(isPaddle()&&results.length>1){const other=results.filter(r=>r!==best&&r.text?.trim()&&r.text.trim()!==best.text?.trim());best={...best,alternatives:[...new Set([...(best.alternatives||[]),...other.map(r=>r.text.trim())])],suspicious:best.suspicious||other.length>0};}$('raw').value=best.text||'';$('alternatives').textContent=best.alternatives?.length?'別の認識候補（原稿と照合）：\n'+best.alternatives.join('\n────────\n'):'';$('alternatives').hidden=!best.alternatives?.length;if(!isText())extract();$('rawDetails').open=true;let low=best.suspicious||!best.text?.trim()||Number(best.confidence)<55||(mode()==='japanese'&&!/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(best.text));status((isPaddle()?'PaddleOCR：':'')+(low?'文字を正確に読み取れなかった可能性があります。原稿と照合してください。':isText()?'文字を読み取りました。認識結果を確認してください。':'通常の文字認識を行いました。結果を確認してください。'));}}
 catch(e){console.error(e);status(isPaddle()?'PaddleOCRを起動または実行できませんでした。初回の通信・端末の空きメモリを確認してください。旧文字認識モードでも試せます。':'読み取りに失敗しました。通信状態や画像を確認してください。');if(isPaddle())await HitomePaddle.dispose();if(worker){await worker.terminate().catch(()=>{});worker=null;}}
 finally{lock(false);stopCamera();}}
 $('ocr').onclick=async()=>{if(busy||(!selected&&!lastFrame))return;try{let c=selected?await fileCanvas(selected):lastFrame;if(!busy)await recognizeFrames([c]);}catch(e){status('画像を開けませんでした。')}};
@@ -81,6 +81,27 @@ function overlay(m){let c=$('overlay'),v=$('video'),w=v.clientWidth,h=v.clientHe
 
 // A lightweight readiness heuristic, not OCR: enough contrast and local
 // edges near the center to avoid auto-capturing a blank wall or sheet.
+
+function glareInfo(m){
+ if(!m?.pixels||m.width<40||m.height<30)return {likely:false,score:0};
+ const {pixels:p,width:w,height:h}=m;
+ const nx=8,ny=6,tiles=[];
+ for(let y=0;y<ny;y++)for(let x=0;x<nx;x++){
+   let sum=0,bright=0,edge=0,n=0;
+   for(let j=Math.floor(y*h/ny)+2;j<Math.floor((y+1)*h/ny)-2;j++)for(let i=Math.floor(x*w/nx)+2;i<Math.floor((x+1)*w/nx)-2;i++){
+     const k=j*w+i,v=p[k];sum+=v;bright+=v>=247?1:0;edge+=Math.abs(p[k+1]-p[k-1])+Math.abs(p[k+w]-p[k-w])>38?1:0;n++;
+   }
+   tiles.push({mean:sum/Math.max(1,n),bright:bright/Math.max(1,n),edge:edge/Math.max(1,n)});
+ }
+ let score=0;
+ for(let y=1;y<ny-1;y++)for(let x=1;x<nx-1;x++){
+   const t=tiles[y*nx+x];if(t.bright<.70||t.edge>.07)continue;
+   const ns=[tiles[y*nx+x-1],tiles[y*nx+x+1],tiles[(y-1)*nx+x],tiles[(y+1)*nx+x]];
+   if(ns.filter(q=>t.mean-q.mean>18&&q.bright<.55).length>=2&&ns.some(q=>q.edge>.055))score+=t.bright;
+ }
+ return {likely:score>=.70,score};
+}
+
 function textReady(m){
  if(!m||m.mean<55||m.mean>248||m.sharp<90)return false;
  const {pixels:p,width:w,height:h}=m;let edges=0,n=0,lo=255,hi=0;
@@ -95,13 +116,13 @@ function liveTick(g){
  const v=$('video');
  if(v.readyState>=2){try{
    const m=HitomeScan.measure(v),motion=HitomeScan.movement(prev,m),text=isText(),auto=$('auto').checked;
-   let good=!!m&&(text?textReady(m):!!m.quad&&m.mean>70&&m.sharp>90)&&motion<6;
+   const glare=glareInfo(m);let good=!!m&&!glare.likely&&(text?textReady(m):!!m.quad&&m.mean>70&&m.sharp>90)&&motion<6;
    stable=good?stable+1:0;if(!good||!auto)frames=[];
-   if(good&&auto&&stable%2===1){const c=HitomeScan.snapshot(v,text?2400:1800);frames.push({c,quad:text?null:m.quad,quality:m.sharp});if(frames.length>3)frames.shift();}
+   if(good&&auto&&stable%2===1){const c=HitomeScan.snapshot(v,text?2400:1800);frames.push({c,quad:text?null:m.quad,quality:m.sharp/(1+glare.score*2)});if(frames.length>3)frames.shift();}
    if(text){
      const ov=$('overlay'),ww=v.clientWidth,hh=v.clientHeight;if(ww&&hh){ov.width=ww;ov.height=hh;const ctx=ov.getContext('2d');if(mode()==='japanese'&&$('nameBand').checked){const k=Math.min(ww/v.videoWidth,hh/v.videoHeight),vw=v.videoWidth*k,vh=v.videoHeight*k;if(Number.isFinite(vw)&&Number.isFinite(vh)){ctx.strokeStyle='#80e8a6';ctx.lineWidth=2;ctx.strokeRect((ww-vw)/2+vw*.06,(hh-vh)/2+vh*.30,vw*.88,vh*.40);}}}
-     hint(!auto?'撮影ボタンを押すとすぐにカメラが閉じます。':stable>=1?'自動撮影の準備中…':'文字を中央に大きく映してください。手動撮影もできます。');
-   }else{overlay(m);hint(!m?.quad?'紙全体を画面に入れてください。':m.mean<=70?'少し明るい場所で撮影してください。':m.sharp<=90?'ピントを合わせてください。':stable>=1?'自動撮影の準備中…':'紙全体を映してください。手動撮影もできます。');}
+     hint(glare.likely?'光の反射か白飛びの可能性があります。少し角度を変えてください。':!auto?'撮影ボタンを押すとすぐにカメラが閉じます。':stable>=1?'自動撮影の準備中…':'文字を中央に大きく映してください。手動撮影もできます。');
+   }else{overlay(m);hint(glare.likely?'光の反射か白飛びの可能性があります。少し角度を変えてください。':!m?.quad?'紙全体を画面に入れてください。':m.mean<=70?'少し明るい場所で撮影してください。':m.sharp<=90?'ピントを合わせてください。':stable>=1?'自動撮影の準備中…':'紙全体を映してください。手動撮影もできます。');}
    prev=m;
    if(auto&&stable>=3&&frames.length>=2){capture(true);return;}
  }catch(e){console.warn(e);hint('自動検出できません。撮影ボタンを押してください。');}}
