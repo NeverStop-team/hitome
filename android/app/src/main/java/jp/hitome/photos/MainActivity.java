@@ -56,8 +56,9 @@ public final class MainActivity extends Activity {
   @JavascriptInterface public void playVideo(String path){main.post(()->{try{String[] parts=path.split("/");if(parts.length!=4||!"video".equals(parts[1]))return;gallery.play(parts[2],parts[3]);}catch(Exception e){android.widget.Toast.makeText(MainActivity.this,"動画を開けませんでした",android.widget.Toast.LENGTH_SHORT).show();}});}
 
   @JavascriptInterface public String scanStatus(){return ScanService.status();}
-  @JavascriptInterface public boolean startScan(boolean fast){
-   if(!ScanService.reserve(fast))return false;
+  @JavascriptInterface public boolean startScan(String mode,boolean rebuild){
+   if(rebuild&&!"full".equals(access()))return false;
+   if(!ScanService.reserve(mode,rebuild))return false;
    main.post(()->{
     if(!resumed||access().equals("none")){ScanService.startFailed("アプリを開いて写真アクセスを許可してください。");return;}
     if(Build.VERSION.SDK_INT>=33&&checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED&&!getPreferences(0).getBoolean("notificationsAsked",false)){

@@ -10,7 +10,8 @@ import org.json.JSONObject;
 public final class ScanService extends Service {
  private static final String CHANNEL="hitome_scan", STOP="jp.hitome.photos.STOP_SCAN", URL=GalleryAccess.ORIGIN+"/app/scan-worker.html";
  private static final int NOTIFICATION=4102;
- private static boolean active=false,cancelled=false,fastMode=true;
+ private static boolean active=false,cancelled=false,reanalysis=false;
+ private static String mode="quality";
  private static int done=0,total=0,failed=0,revision=0;
  private static String message="";
  private WebView engine;
@@ -20,12 +21,13 @@ public final class ScanService extends Service {
  private final Handler main=new Handler(Looper.getMainLooper());
  private long lastProgress=0,lastNotification=0;
  private boolean ending=false;
- public static synchronized boolean reserve(boolean fast){if(active)return false;fastMode=fast;active=true;cancelled=false;done=total=failed=0;message="AIを準備中…";revision++;return true;}
+ public static synchronized boolean reserve(String requested,boolean rebuild){if(active)return false;mode=rebuild?"quality":("fast".equals(requested)||"accurate".equals(requested)?requested:"quality");reanalysis=rebuild;active=true;cancelled=false;done=total=failed=0;message="AIを準備中…";revision++;return true;}
  public static synchronized boolean isCancelled(){return cancelled;}
- private static synchronized boolean useFastMode(){return fastMode;}
+ private static synchronized String scanMode(){return mode;}
+ private static synchronized boolean isReanalysis(){return reanalysis;}
  public static synchronized void cancel(){if(active){cancelled=true;message="中止処理中…";revision++;}}
  public static synchronized void startFailed(String s){active=false;cancelled=false;message=s;revision++;}
- public static synchronized String status(){JSONObject o=new JSONObject();try{o.put("active",active);o.put("cancelled",cancelled);o.put("done",done);o.put("total",total);o.put("failed",failed);o.put("message",message);o.put("revision",revision);}catch(Exception ignored){}return o.toString();}
+ public static synchronized String status(){JSONObject o=new JSONObject();try{o.put("active",active);o.put("reanalysis",reanalysis);o.put("mode",mode);o.put("cancelled",cancelled);o.put("done",done);o.put("total",total);o.put("failed",failed);o.put("message",message);o.put("revision",revision);}catch(Exception ignored){}return o.toString();}
  private static synchronized void update(int d,int t,int f,String s){done=d;total=t;failed=f;if(!cancelled)message=s;revision++;}
  private static synchronized boolean running(){return active;}
  @Override public IBinder onBind(Intent i){return null;}
@@ -69,7 +71,8 @@ public final class ScanService extends Service {
  private void finish(String s){if(ending)return;ending=true;startFailed(s);main.removeCallbacks(watchdog);stopForeground(STOP_FOREGROUND_REMOVE);try{nm.notify(NOTIFICATION,notification(true));}catch(Exception ignored){}stopSelf();}
  public final class Control {
   @JavascriptInterface public String list(){return gallery.list();}
-  @JavascriptInterface public boolean fast(){return useFastMode();}
+  @JavascriptInterface public String mode(){return scanMode();}
+  @JavascriptInterface public boolean reanalysis(){return isReanalysis();}
   @JavascriptInterface public boolean cancelled(){return isCancelled()||gallery.access().equals("none");}
   @JavascriptInterface public void progress(int d,int t,int f,String s){main.post(()->{if(ending)return;lastProgress=SystemClock.elapsedRealtime();update(d,t,f,s);if(lastProgress-lastNotification>=1000||d+f==t){lastNotification=lastProgress;try{nm.notify(NOTIFICATION,notification(false));}catch(Exception ignored){}}});}
   @JavascriptInterface public void complete(String s){main.post(()->finish(s));}

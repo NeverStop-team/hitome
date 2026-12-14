@@ -99,7 +99,7 @@ final class GalleryAccess {
    if(path.size()>=2&&"app".equals(path.get(0))){
     String rel=String.join("/",path.subList(1,path.size()));
     if(rel.contains("..")||rel.contains("\\")||!rel.matches("[a-zA-Z0-9_./-]+"))return error(403,"Blocked");
-    if(worker&&!(rel.equals("scan-worker.html")||rel.equals("scan-worker.js")||rel.equals("photo-engine.js")||rel.equals("fast-engine.js")||rel.startsWith("ai/")))return error(403,"Blocked");
+    if(worker&&!(rel.equals("scan-worker.html")||rel.equals("scan-worker.js")||rel.equals("photo-engine.js")||rel.equals("fast-engine.js")||rel.equals("quality-engine.js")||rel.equals("scan-storage.js")||rel.startsWith("ai/")))return error(403,"Blocked");
     String mime=rel.endsWith(".html")?"text/html":rel.endsWith(".js")?"application/javascript":rel.endsWith(".css")?"text/css":rel.endsWith(".json")?"application/json":"application/octet-stream";
     return response(mime,context.getAssets().open(rel),true);
    }
