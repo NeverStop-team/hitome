@@ -29,7 +29,7 @@ async function detect(blob,header,video=false){
   }
  }
  candidates=candidates.sort((a,b)=>b.score-a.score).slice(0,60);
- let out=[];
+ let out=[],candidateErrors=0;
  // A malformed or clipped detection must not discard other faces in the same image.
  for(let b of candidates){
   try{
@@ -43,8 +43,9 @@ async function detect(blob,header,video=false){
    ctx.fillStyle='#e7e8e3';ctx.fillRect(0,0,112,112);ctx.drawImage(c,b.x+b.w/2-side/2,b.y+b.h/2-side*.48,side,side,0,0,112,112);
    let q=Math.min(1,Math.min(b.w,b.h)/100)*.45+b.score*.45+(b.agree?.10:0);
    out.push({descriptor:Array.from(f.descriptor),confidence:b.score,quality:q,thumb:await jpeg(t),box:{x:b.x/W,y:b.y/H,w:b.w/W,h:b.h/H}});
-  }catch(e){console.warn('Quality candidate failed',String(e));}
+  }catch(e){candidateErrors++;console.warn('Quality candidate failed',String(e));}
  }
+ if(candidateErrors)throw Error('顔の特徴量生成に失敗: '+candidateErrors+'件');
  return out;
 }
 const valid=d=>Array.isArray(d)&&d.length===128&&d.every(Number.isFinite);
@@ -56,7 +57,7 @@ function assign(faces,state,idFactory){
   let id=nearest(f,state.list,used);
   if(!id){id=idFactory();let g={id,name:'',samples:[],qualities:[],thumb:f.thumb};state.index.set(id,state.list.length);state.list.push(g);state.changed.set(id,g);}
   let idx=state.index.get(id),g=state.list[idx];
-  if(!state.changed.has(id)){g={...g,samples:g.samples.slice(),qualities:(g.qualities||g.samples.map(()=>.55)).slice()};state.list[idx]=g;state.changed.set(id,g);}
+  if(!state.changed.has(id)){g={...g,samples:g.samples.slice(),qualities:g.samples.map((_,i)=>g.qualities?.[i]??.55)};state.list[idx]=g;state.changed.set(id,g);}
   let q=f.quality||.5,ds=g.samples.map(s=>F.distance(f.descriptor,s)),close=Math.min(...ds);
   if(!g.samples.length||(q>=.48&&close>=.07)){
    if(g.samples.length<12){g.samples.push(f.descriptor);g.qualities.push(q);}

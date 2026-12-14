@@ -1,5 +1,5 @@
 'use strict';
-const F=HitomeFaces,C=ScanControl,H=HitomeFast,Q=HitomeQuality,S=HitomeStorage,mode=C.mode(),review=C.reanalysis(),quality=mode==='quality',fast=mode==='fast',native=fast||quality;
+const F=HitomeFaces,C=ScanControl,H=HitomeFast,Q=HitomeQuality,S=HitomeStorage,mode=C.mode(),review=C.reanalysis(),partialApply=review&&mode==='partial',quality=review||mode==='quality',fast=mode==='fast',native=fast||quality;
 function rebuild(records,old){let m=new Map();for(let r of records)for(let f of r.faces||[]){let g=m.get(f.personId);if(!g){g={id:f.personId,name:old.find(p=>p.id===f.personId)?.name||'',samples:[],thumb:f.thumb};m.set(g.id,g);}if(g.samples.length<12)g.samples.push(f.descriptor);}return [...m.values()];}
 function videoTimes(duration){
  if(duration<=0)return [0];
@@ -12,7 +12,7 @@ function videoTimes(duration){
  let keys=originalKeys,clean=records.filter(r=>r&&keys.has(r.id)&&keys.get(r.id)===r.key&&Array.isArray(r.faces));
  // Preserve old classifications if permission scope changes.
  if(clean.length!==records.length)groups=rebuild(clean,groups);
- let known=new Set(clean.map(r=>r.id)),todo=data.items.filter(p=>!known.has(p.id));total=todo.length;
+ let known=new Set(clean.map(r=>r.id)),todo=partialApply?[]:data.items.filter(p=>!known.has(p.id));total=todo.length;
  C.progress(0,total,0,'AIを準備中…');if(!total&&!review){C.complete('すべての写真・動画を分類済みです。');return;}if(C.cancelled()){C.complete('分類を中止しました。');return;}
  if(total)await F.load();
  const detect=(r,video)=>quality?Q.detect(r.blob,r.header,video):H.detect(r.blob,r.header,fast);
@@ -54,16 +54,22 @@ function videoTimes(duration){
   if(failed){C.complete('再解析で '+failed+' 件失敗しました。以前の分類は保持しています。再解析ボタンから失敗分を再試行できます。');return;}
   let [staged,stagedGroups,oldRecords,oldPeople]=await S.snapshot(db,['reviewRecords','reviewPeople','records','people']);
   staged=staged.filter(r=>originalKeys.has(r.id)&&originalKeys.get(r.id)===r.key);
-  if(staged.length!==originalKeys.size){C.complete('再解析が未完了です。以前の分類はそのままです。');return;}
+  if(!staged.length||(!partialApply&&staged.length!==originalKeys.size)){C.complete('再解析が未完了です。以前の分類はそのままです。');return;}
   let referenced=new Set(staged.flatMap(r=>r.faces.map(f=>f.personId)));stagedGroups=stagedGroups.filter(g=>referenced.has(g.id));
   C.progress(done,total,failed,'人物グループを再照合中…');
   let result=await Q.reconcile(staged,stagedGroups,(i,n)=>C.progress(done,total,failed,'人物グループを再照合中 '+i+' / '+n),()=>C.cancelled());
   result.groups=Q.carryNames(result.groups,oldPeople);
+  let kept=0;
+  if(partialApply){
+   let stagedIds=new Set(staged.map(r=>r.id)),rest=oldRecords.filter(r=>!stagedIds.has(r.id)&&originalKeys.has(r.id)&&originalKeys.get(r.id)===r.key);
+   let used=new Set(rest.flatMap(r=>r.faces.map(f=>f.personId))),oldGroups=oldPeople.filter(g=>used.has(g.id));
+   result.records.push(...rest);result.groups.push(...oldGroups);kept=rest.length;
+  }
   const check=JSON.parse(C.list());
   if(C.cancelled()||check.error||check.access!=='full'||check.items.length!==originalKeys.size||check.items.some(p=>!originalKeys.has(p.id)||originalKeys.get(p.id)!==p.key)){C.complete('写真・動画の一覧が変更されたか、中止されました。以前の分類は保持しています。再解析から続行できます。');return;}
   C.progress(done,total,failed,'新しい分類を保存中…');
   await S.apply(db,result.records,result.groups,oldRecords,oldPeople);
-  C.complete('再解析完了：'+result.records.length+'件・'+result.groups.length+'人。'+result.merged+'組を再統合しました。設定から以前の分類に戻せます。');return;
+  C.complete((partialApply?'成功分を反映：':'再解析完了：')+staged.length+'件・'+result.groups.length+'人。'+result.merged+'組を再統合しました。'+(partialApply?'以前の分類 '+kept+'件を保持。':'')+'設定から以前の分類に戻せます。');return;
  }
  console.info('Hitome scan stats '+JSON.stringify(H.stats()));
  C.complete(done+'件を解析'+(failed?'・失敗 '+failed+'件（再試行可能）':'')+(C.cancelled()?'（中止）':'')+'。');

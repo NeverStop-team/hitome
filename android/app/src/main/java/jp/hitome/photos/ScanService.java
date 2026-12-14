@@ -21,7 +21,7 @@ public final class ScanService extends Service {
  private final Handler main=new Handler(Looper.getMainLooper());
  private long lastProgress=0,lastNotification=0;
  private boolean ending=false;
- public static synchronized boolean reserve(String requested,boolean rebuild){if(active)return false;mode=rebuild?"quality":("fast".equals(requested)||"accurate".equals(requested)?requested:"quality");reanalysis=rebuild;active=true;cancelled=false;done=total=failed=0;message="AIを準備中…";revision++;return true;}
+ public static synchronized boolean reserve(String requested,boolean rebuild){if(active)return false;mode=rebuild?("partial".equals(requested)?"partial":"quality"):("fast".equals(requested)||"accurate".equals(requested)?requested:"quality");reanalysis=rebuild;active=true;cancelled=false;done=total=failed=0;message="AIを準備中…";revision++;return true;}
  public static synchronized boolean isCancelled(){return cancelled;}
  private static synchronized String scanMode(){return mode;}
  private static synchronized boolean isReanalysis(){return reanalysis;}
