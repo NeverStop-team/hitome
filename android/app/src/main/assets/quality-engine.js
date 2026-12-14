@@ -29,7 +29,10 @@ async function detect(blob,header,video=false){
   }
  }
  candidates=candidates.sort((a,b)=>b.score-a.score).slice(0,60);
- let out=[],candidateErrors=0;
+ return extract(api,c,candidates);
+}
+async function extract(api,c,candidates){
+ let W=c.width,H=c.height,out=[],candidateErrors=0;
  // A malformed or clipped detection must not discard other faces in the same image.
  for(let b of candidates){
   try{
@@ -92,5 +95,53 @@ async function reconcile(records,groups,progress=()=>{},cancelled=()=>false){
  return {records:records.map(r=>({...r,faces:r.faces.map(f=>({...f,personId:mapping.get(f.personId)||f.personId}))})),groups:out,merged:mapping.size/2};
 }
 function carryNames(groups,old){let named=old.filter(g=>g.name&&g.samples?.length),reps=groups.map(representatives),oldReps=named.map(representatives),claims=new Map();for(let i=0;i<groups.length;i++){let ranked=named.map((g,j)=>({g,d:pair(reps[i],oldReps[j])})).sort((a,b)=>a.d-b.d),a=ranked[0];if(a&&a.d<=.38&&(!ranked[1]||ranked[1].d-a.d>=.06)){let prev=claims.get(a.g.id);if(!prev||a.d<prev.d)claims.set(a.g.id,{i,d:a.d,name:a.g.name});}}let names=new Map([...claims.values()].map(v=>[v.i,v.name]));return groups.map((g,i)=>names.has(i)?{...g,name:names.get(i)}:g);}
-root.HitomeQuality={detect,assign,nearest,reconcile,carryNames,sameBox,pair};
+
+let stats={items:0,nativeOnly:0,fullSSD:0,localSSD:0,tiles:0};
+function decision(faces,groups){
+ if(!faces.length)return 'verify';
+ let used=new Set();
+ for(let f of faces){
+  if(!valid(f.descriptor)||f.quality<.63)return 'verify';
+  let ranked=groups.filter(g=>!used.has(g.id)).map(g=>({id:g.id,d:score(f.descriptor,g)})).filter(x=>Number.isFinite(x.d)).sort((a,b)=>a.d-b.d);
+  let a=ranked[0],b=ranked[1];
+  // A well-separated existing identity needs no second detector.
+  if(a&&a.d<=.40&&(!b||b.d-a.d>=.075)){used.add(a.id);continue;}
+  // Clearly novel faces and ambiguous matches are validated once with SSD.
+  return 'verify';
+ }
+ return 'accept';
+}
+async function adaptive(blob,header,video=false,groups=[]){
+ stats.items++;
+ let api=await F.load(),c=await image(blob),W=c.width,H=c.height,native=null;
+ try{let arr=JSON.parse(header);if(root.HitomeFast.validBoxes(arr))native=arr.map(b=>({x:b[0]*W,y:b[1]*H,w:b[2]*W,h:b[3]*H,score:.76,agree:false}));}catch(e){}
+ let first=[];
+ if(native?.length){
+  try{first=await extract(api,c,native);}catch(e){console.warn('Adaptive native candidate failed',String(e));}
+  let small=native.some(b=>Math.min(b.w,b.h)<Math.max(44,Math.max(W,H)*.055));
+  if(!small&&first.length===native.length&&decision(first,groups)==='accept'){stats.nativeOnly++;return first;}
+ }
+ // One full SSD pass at most, not the unconditional crop + tile cascade.
+ stats.fullSSD++;let full=await ssd(api,c,null,.55),candidates=[];
+ for(let b of full){let agree=native?.some(n=>sameBox(b,n))||false;if(b.score>=.70||agree)add(candidates,{...b,agree});}
+ // Only retry a native-only small/uncertain face in a local crop. Bound the extra work.
+ if(native){let missing=native.filter(n=>!candidates.some(b=>sameBox(b,n))).sort((a,b)=>a.w*a.h-b.w*b.h).slice(0,2);
+  for(let n of missing){stats.localSSD++;let region=clip({x:n.x-n.w*.65,y:n.y-n.h*.65,w:n.w*2.3,h:n.h*2.3},W,H);
+   for(let b of await ssd(api,c,region,.55))if(sameBox(b,n))add(candidates,{...b,agree:true});}
+ }
+ // No four-tile sweep on empty photos; only when there is evidence of a distant group.
+ if(!video&&Math.max(W,H)>=1000&&candidates.length>=2&&candidates.some(b=>Math.min(b.w,b.h)<Math.max(W,H)*.065)){
+  for(let yy of [0,.40])for(let xx of [0,.40]){stats.tiles++;let region={x:Math.floor(xx*W),y:Math.floor(yy*H),w:Math.floor(W*.60),h:Math.floor(H*.60)};
+   for(let b of await ssd(api,c,region,.70)){let agree=native?.some(n=>sameBox(n,b))||full.some(n=>sameBox(n,b));if(b.score>=.78||agree)add(candidates,{...b,agree});}}
+ }
+ candidates.sort((a,b)=>b.score-a.score);
+ let output=[],remaining=[];
+ for(let b of candidates.slice(0,60)){
+  // Reuse an already calculated descriptor when the verified box is nearly identical.
+  let prior=first.find(f=>{let p={x:f.box.x*W,y:f.box.y*H,w:f.box.w*W,h:f.box.h*H};return sameBox(p,b)&&Math.abs(p.w-b.w)<b.w*.12&&Math.abs(p.h-b.h)<b.h*.12&&Math.abs(p.x-b.x)<b.w*.08&&Math.abs(p.y-b.y)<b.h*.08;});
+  if(prior){let quality=Math.min(1,Math.min(b.w,b.h)/100)*.45+b.score*.45+(b.agree?.10:0);output.push({...prior,quality,confidence:b.score});}else remaining.push(b);
+ }
+ return output.concat(await extract(api,c,remaining));
+}
+root.HitomeQuality={detect,adaptive,decision,assign,nearest,reconcile,carryNames,sameBox,pair,stats:()=>({...stats})};
 })(globalThis);

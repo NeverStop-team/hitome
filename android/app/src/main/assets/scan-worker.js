@@ -1,5 +1,5 @@
 'use strict';
-const F=HitomeFaces,C=ScanControl,H=HitomeFast,Q=HitomeQuality,S=HitomeStorage,mode=C.mode(),review=C.reanalysis(),partialApply=review&&mode==='partial',quality=review||mode==='quality',fast=mode==='fast',native=fast||quality;
+const F=HitomeFaces,C=ScanControl,H=HitomeFast,Q=HitomeQuality,S=HitomeStorage,mode=C.mode(),review=C.reanalysis(),partialApply=review&&mode==='partial',adaptive=mode==='adaptive',quality=mode==='quality'||partialApply,fast=mode==='fast',native=fast||quality||adaptive;
 function rebuild(records,old){let m=new Map();for(let r of records)for(let f of r.faces||[]){let g=m.get(f.personId);if(!g){g={id:f.personId,name:old.find(p=>p.id===f.personId)?.name||'',samples:[],thumb:f.thumb};m.set(g.id,g);}if(g.samples.length<12)g.samples.push(f.descriptor);}return [...m.values()];}
 function videoTimes(duration){
  if(duration<=0)return [0];
@@ -15,9 +15,9 @@ function videoTimes(duration){
  let known=new Set(clean.map(r=>r.id)),todo=partialApply?[]:data.items.filter(p=>!known.has(p.id));total=todo.length;
  C.progress(0,total,0,'AIを準備中…');if(!total&&!review){C.complete('すべての写真・動画を分類済みです。');return;}if(C.cancelled()){C.complete('分類を中止しました。');return;}
  if(total)await F.load();
- const detect=(r,video)=>quality?Q.detect(r.blob,r.header,video):H.detect(r.blob,r.header,fast);
- const assign=(faces,state)=>quality?Q.assign(faces,state,()=>crypto.randomUUID()):H.assign(faces,state,()=>crypto.randomUUID());
- const progressLabel=review?'精度優先で再解析中 ':quality?'精度優先で解析中 ':fast?'高速解析中 ':'顔を解析中 ';
+ const detect=(r,video,groups)=>adaptive?Q.adaptive(r.blob,r.header,video,groups):quality?Q.detect(r.blob,r.header,video):H.detect(r.blob,r.header,fast);
+ const assign=(faces,state)=>(quality||adaptive)?Q.assign(faces,state,()=>crypto.randomUUID()):H.assign(faces,state,()=>crypto.randomUUID());
+ const progressLabel=adaptive?(review?'適応型で再解析中 ':'適応型で解析中 '):review?'精度優先で再解析中 ':quality?'精度優先で解析中 ':fast?'高速解析中 ':'顔を解析中 ';
  const photoPath=p=>p.path+(native?'fastscan':'scan');
  let pending=null;
  for(let i=0;i<todo.length&&!C.cancelled();i++){
@@ -33,7 +33,7 @@ function videoTimes(duration){
      try{
       let current=framePending||H.prefetch(framePath(times[k]));framePending=k+1<times.length?H.prefetch(framePath(times[k+1])):null;
       let r=await H.take(current);if(C.cancelled())break;
-      let frameFaces=await detect(r,true);assign(frameFaces,state);ok++;
+      let frameFaces=await detect(r,true,state.list);assign(frameFaces,state);ok++;
       for(let f of frameFaces){let prev=byPerson.get(f.personId);if(!prev||f.confidence>prev.confidence)byPerson.set(f.personId,f);}
      }catch(e){console.warn(e);failedFrames++;}
      await new Promise(r=>setTimeout(r,0));
@@ -42,13 +42,14 @@ function videoTimes(duration){
     faces=[...byPerson.values()];
    }else{
     let current=pending||H.prefetch(photoPath(p));pending=i+1<todo.length&&todo[i+1].type!=='video'?H.prefetch(photoPath(todo[i+1])):null;
-    let r=await H.take(current);if(C.cancelled())break;faces=await detect(r,false);if(C.cancelled())break;assign(faces,state);
+    let r=await H.take(current);if(C.cancelled())break;faces=await detect(r,false,state.list);if(C.cancelled())break;assign(faces,state);
    }
    if(C.cancelled())break;await S.save(db,review,{id:p.id,key:p.key,faces},[...state.changed.values()]);groups=state.list;done++;
   }catch(e){console.warn(e);if(e?.name==='QuotaExceededError'||e?.name==='UnknownError')throw e;failed++;}
   C.progress(done,total,failed,progressLabel+(done+failed)+' / '+total);
   await new Promise(r=>setTimeout(r,0));
  }
+ console.info('Hitome adaptive stats '+JSON.stringify(Q.stats()));
  if(review){
   if(C.cancelled()){C.complete('再解析を中止しました。以前の分類はそのままです。再解析ボタンから続行できます。');return;}
   if(failed){C.complete('再解析で '+failed+' 件失敗しました。以前の分類は保持しています。再解析ボタンから失敗分を再試行できます。');return;}
