@@ -32,11 +32,11 @@ public final class MainActivity extends Activity {
  private void permissions(){
   if(requesting)return;
   requesting=true;
-  String[] p=Build.VERSION.SDK_INT>=34?new String[]{Manifest.permission.READ_MEDIA_IMAGES,"android.permission.READ_MEDIA_VISUAL_USER_SELECTED"}:Build.VERSION.SDK_INT>=33?new String[]{Manifest.permission.READ_MEDIA_IMAGES}:new String[]{Manifest.permission.READ_EXTERNAL_STORAGE};
+  String[] p=Build.VERSION.SDK_INT>=34?new String[]{Manifest.permission.READ_MEDIA_IMAGES,Manifest.permission.READ_MEDIA_VIDEO,"android.permission.READ_MEDIA_VISUAL_USER_SELECTED"}:Build.VERSION.SDK_INT>=33?new String[]{Manifest.permission.READ_MEDIA_IMAGES,Manifest.permission.READ_MEDIA_VIDEO}:new String[]{Manifest.permission.READ_EXTERNAL_STORAGE};
   requestPermissions(p,100);
  }
  @Override public void onRequestPermissionsResult(int code,String[] p,int[] results){super.onRequestPermissionsResult(code,p,results);if(code==100){requesting=false;watch();notifyChange.run();}else if(code==101){launchScan();}}
- private void watch(){if(observerRegistered||access().equals("none"))return;try{getContentResolver().registerContentObserver(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL),true,observer);observerRegistered=true;}catch(Exception ignored){}}
+ private void watch(){if(observerRegistered||access().equals("none"))return;try{getContentResolver().registerContentObserver(MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL),true,observer);getContentResolver().registerContentObserver(MediaStore.Video.Media.getContentUri(MediaStore.VOLUME_EXTERNAL),true,observer);observerRegistered=true;}catch(Exception ignored){}}
  @Override protected void onCreate(Bundle b){super.onCreate(b);gallery=new GalleryAccess(this);
   web=new WebView(this);setContentView(web);GalleryAccess.configure(web);
   web.addJavascriptInterface(new Gallery(),"NativeGallery");
@@ -53,6 +53,8 @@ public final class MainActivity extends Activity {
   @JavascriptInterface public void requestAccess(){main.post(()->permissions());}
   @JavascriptInterface public void openSettings(){main.post(()->startActivity(new android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,Uri.parse("package:"+getPackageName()))));}
   @JavascriptInterface public String list(){return gallery.list();}
+  @JavascriptInterface public void playVideo(String path){main.post(()->{try{String[] parts=path.split("/");if(parts.length!=4||!"video".equals(parts[1]))return;gallery.play(parts[2],parts[3]);}catch(Exception e){android.widget.Toast.makeText(MainActivity.this,"動画を開けませんでした",android.widget.Toast.LENGTH_SHORT).show();}});}
+
   @JavascriptInterface public String scanStatus(){return ScanService.status();}
   @JavascriptInterface public boolean startScan(){
    if(!ScanService.reserve())return false;
