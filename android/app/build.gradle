@@ -1,0 +1,40 @@
+plugins { id 'com.android.application' }
+android {
+ namespace 'jp.hitome.photos'
+ compileSdk 35
+ defaultConfig {
+   applicationId 'jp.hitome.photos'
+   minSdk 29
+   targetSdk 34
+   versionCode 1
+   versionName '0.1.0'
+ }
+ compileOptions { sourceCompatibility JavaVersion.VERSION_17; targetCompatibility JavaVersion.VERSION_17 }
+ sourceSets { main { assets.srcDirs += layout.buildDirectory.dir('generated/hitomeAssets').get().asFile } }
+}
+def output = layout.buildDirectory.dir('generated/hitomeAssets')
+def prepare = tasks.register('prepareHitomeAssets') {
+ inputs.files(rootProject.file('../photo-engine.js'),rootProject.file('../style.css'))
+ outputs.dir(output)
+ doLast {
+  def dir=output.get().asFile; dir.mkdirs()
+  copy { from rootProject.file('../style.css'); into dir }
+  def engine=rootProject.file('../photo-engine.js').getText('UTF-8')
+  engine=engine.replace('https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js','./ai/face-api.min.js').replace('https://cdn.jsdelivr.net/gh/justadudewhohacks/face-api.js@0.22.2/weights','./ai')
+  new File(dir,'photo-engine.js').setText(engine,'UTF-8')
+  def ai=new File(dir,'ai'); ai.mkdirs()
+  def sources=['face-api.min.js':'https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js','LICENSE':'https://cdn.jsdelivr.net/gh/justadudewhohacks/face-api.js@0.22.2/LICENSE']
+  ['ssd_mobilenetv1_model-shard1','ssd_mobilenetv1_model-shard2','ssd_mobilenetv1_model-weights_manifest.json','face_landmark_68_model-shard1','face_landmark_68_model-weights_manifest.json','face_recognition_model-shard1','face_recognition_model-shard2','face_recognition_model-weights_manifest.json'].each { n -> sources[n]='https://cdn.jsdelivr.net/gh/justadudewhohacks/face-api.js@0.22.2/weights/'+n }
+  sources.each { name,url ->
+    def dst=new File(ai,name)
+    if (!dst.exists() || dst.length()==0) {
+      def tmp=new File(ai,name+'.part')
+      def conn=new URI(url).toURL().openConnection(); conn.connectTimeout=30000;conn.readTimeout=60000
+      conn.inputStream.withCloseable { input -> tmp.withOutputStream { out -> out << input } }
+      if(!tmp.length()) throw new GradleException('Empty AI file: '+name)
+      java.nio.file.Files.move(tmp.toPath(),dst.toPath(),java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+    }
+  }
+ }
+}
+tasks.named('preBuild').configure { dependsOn prepare }
