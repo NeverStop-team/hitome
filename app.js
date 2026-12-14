@@ -5,7 +5,7 @@ let selected=null,lastFrame=null,previewUrl=null,events=[],busy=false,worker=nul
 const mode=()=>$('mode').value, isPaddle=()=>mode()==='paddle', isText=()=>mode()!=='schedule', language=()=>mode()==='japanese'?'jpn':'jpn+eng';
 const status=s=>$('status').textContent=s, hint=s=>$('cameraHint').textContent=s;
 function canvas(w,h){let c=document.createElement('canvas');c.width=w;c.height=h;return c;}
-function lock(v){busy=v;for(let id of ['file','camera','sample','capture','parse','add','clear','download','year','month','raw','mode','nameBand'])$(id).disabled=v;$('ocr').disabled=v||(!selected&&!lastFrame);$('download').disabled=v||!events.length;$('progress').hidden=!v;if(v)$('progress').value=0;}
+function lock(v){busy=v;for(let id of ['file','camera','sample','capture','parse','add','clear','download','year','month','raw','mode','nameBand','auto'])$(id).disabled=v;$('ocr').disabled=v||(!selected&&!lastFrame);$('download').disabled=v||!events.length;$('progress').hidden=!v;if(v)$('progress').value=0;}
 function choose(file){if(busy||!file||!file.type.startsWith('image/'))return;stopCamera();$('captureNotice').hidden=true;selected=file;lastFrame=null;if(previewUrl)URL.revokeObjectURL(previewUrl);previewUrl=URL.createObjectURL(file);$('preview').src=previewUrl;$('preview').hidden=false;$('ocr').disabled=false;status('写真を選択しました。');}
 $('file').onchange=e=>{choose(e.target.files[0]);e.target.value=''};$('drop').ondragover=e=>e.preventDefault();$('drop').ondrop=e=>{e.preventDefault();choose(e.dataTransfer.files[0])};
 async function fileCanvas(file){let u=URL.createObjectURL(file),im=new Image();try{im.src=u;await im.decode();let k=Math.min(1,(isText()?2400:1800)/Math.max(im.naturalWidth,im.naturalHeight)),c=canvas(Math.round(im.naturalWidth*k),Math.round(im.naturalHeight*k));c.getContext('2d').drawImage(im,0,0,c.width,c.height);return c;}finally{URL.revokeObjectURL(u)}}
@@ -64,9 +64,49 @@ else{let best=results.reduce((a,b)=>(b.score??-Infinity)>(a.score??-Infinity)?b:
 catch(e){console.error(e);status(isPaddle()?'PaddleOCRを起動または実行できませんでした。初回の通信・端末の空きメモリを確認してください。旧文字認識モードでも試せます。':'読み取りに失敗しました。通信状態や画像を確認してください。');if(isPaddle())await HitomePaddle.dispose();if(worker){await worker.terminate().catch(()=>{});worker=null;}}
 finally{lock(false);stopCamera();}}
 $('ocr').onclick=async()=>{if(busy||(!selected&&!lastFrame))return;try{let c=selected?await fileCanvas(selected):lastFrame;if(!busy)await recognizeFrames([c]);}catch(e){status('画像を開けませんでした。')}};
-function stopCamera(){generation++;clearTimeout(tick);if(stream){stream.getTracks().forEach(t=>t.stop());stream=null;}$('video').srcObject=null;$('live').hidden=true;prev=null;stable=0;frames=[];}
+function releaseStream(s){const tracks=s?.getTracks?.()||[];for(const t of tracks){try{t.stop();}catch(e){console.warn('Track stop failed',e);}}return tracks;}
+function stopCamera(){
+ generation++;clearTimeout(tick);tick=0;
+ const video=$('video'),attached=video.srcObject,owned=stream;stream=null;
+ const tracks=[...releaseStream(owned),...(attached&&attached!==owned?releaseStream(attached):[])];
+ try{video.pause();}catch(e){}
+ video.srcObject=null;video.removeAttribute('src');try{video.load();}catch(e){}
+ const overlay=$('overlay');overlay.getContext('2d').clearRect(0,0,overlay.width,overlay.height);
+ $('live').hidden=true;prev=null;stable=0;frames=[];
+ const released=tracks.every(t=>t.readyState==='ended');
+ if(!released)console.warn('Camera track still active');
+ return released;
+}
 function overlay(m){let c=$('overlay'),v=$('video'),w=v.clientWidth,h=v.clientHeight;if(!w||!h)return;c.width=w;c.height=h;let ctx=c.getContext('2d'),ratio=Math.min(w/v.videoWidth,h/v.videoHeight),vw=v.videoWidth*ratio,vh=v.videoHeight*ratio,x0=(w-vw)/2,y0=(h-vh)/2;ctx.clearRect(0,0,w,h);if(!m?.quad)return;ctx.beginPath();m.quad.forEach(([x,y],i)=>{let a=x0+x*vw,b=y0+y*vh;i?ctx.lineTo(a,b):ctx.moveTo(a,b)});ctx.closePath();ctx.strokeStyle=stable>=3?'#77efab':'#ffffff';ctx.fillStyle='rgba(107,230,157,.09)';ctx.lineWidth=2;ctx.fill();ctx.stroke();}
-function liveTick(g){if(g!==generation||!stream||busy)return;let v=$('video');if(isText()){let ov=$('overlay'),ww=v.clientWidth,hh=v.clientHeight;if(ww&&hh){ov.width=ww;ov.height=hh;let ctx=ov.getContext('2d');if(mode()==='japanese'&&$('nameBand').checked){let k=Math.min(ww/v.videoWidth,hh/v.videoHeight),vw=v.videoWidth*k,vh=v.videoHeight*k;if(Number.isFinite(vw)&&Number.isFinite(vh)){ctx.strokeStyle='#80e8a6';ctx.lineWidth=2;ctx.strokeRect((ww-vw)/2+vw*.06,(hh-vh)/2+vh*.30,vw*.88,vh*.40);}}}hint(mode()==='japanese'&&$('nameBand').checked?'緑の枠に名前を入れて撮影してください。':'文字を中央に大きく映して撮影してください。撮影後は動かせます。');tick=setTimeout(()=>liveTick(g),220);return;}if(v.readyState>=2){try{let m=HitomeScan.measure(v),motion=HitomeScan.movement(prev,m),good=m?.quad&&m.mean>70&&m.sharp>90&&motion<6;stable=good?stable+1:0;if(!good)frames=[];if(good&&stable%2===1){let c=HitomeScan.snapshot(v);frames.push({c,quad:m.quad,quality:m.sharp});if(frames.length>3)frames.shift();}overlay(m);hint(!m?.quad?'紙全体を画面に入れてください。':m.mean<=70?'少し明るい場所で撮影してください。':m.sharp<=90?'ピントを合わせてください。':stable>=2?'書類を検出しました。':'そのまま動かさずにお待ちください。');prev=m;if(stable>=3&&frames.length>=2&&$('auto').checked){capture(true);return;}}catch(e){console.warn(e);hint('自動検出できません。手動で読み取れます。');}}tick=setTimeout(()=>liveTick(g),220);}
+
+// A lightweight readiness heuristic, not OCR: enough contrast and local
+// edges near the center to avoid auto-capturing a blank wall or sheet.
+function textReady(m){
+ if(!m||m.mean<55||m.mean>248||m.sharp<90)return false;
+ const {pixels:p,width:w,height:h}=m;let edges=0,n=0,lo=255,hi=0;
+ for(let y=Math.max(1,Math.floor(h*.25));y<Math.min(h-1,Math.ceil(h*.75));y++)for(let x=Math.max(1,Math.floor(w*.1));x<Math.min(w-1,Math.ceil(w*.9));x++){
+  let i=y*w+x,v=p[i];lo=Math.min(lo,v);hi=Math.max(hi,v);n++;
+  if(Math.abs(p[i+1]-p[i-1])+Math.abs(p[i+w]-p[i-w])>45)edges++;
+ }
+ return n>0&&hi-lo>55&&edges/n>.012;
+}
+function liveTick(g){
+ if(g!==generation||!stream||busy)return;
+ const v=$('video');
+ if(v.readyState>=2){try{
+   const m=HitomeScan.measure(v),motion=HitomeScan.movement(prev,m),text=isText(),auto=$('auto').checked;
+   let good=!!m&&(text?textReady(m):!!m.quad&&m.mean>70&&m.sharp>90)&&motion<6;
+   stable=good?stable+1:0;if(!good||!auto)frames=[];
+   if(good&&auto&&stable%2===1){const c=HitomeScan.snapshot(v,text?2400:1800);frames.push({c,quad:text?null:m.quad,quality:m.sharp});if(frames.length>3)frames.shift();}
+   if(text){
+     const ov=$('overlay'),ww=v.clientWidth,hh=v.clientHeight;if(ww&&hh){ov.width=ww;ov.height=hh;const ctx=ov.getContext('2d');if(mode()==='japanese'&&$('nameBand').checked){const k=Math.min(ww/v.videoWidth,hh/v.videoHeight),vw=v.videoWidth*k,vh=v.videoHeight*k;if(Number.isFinite(vw)&&Number.isFinite(vh)){ctx.strokeStyle='#80e8a6';ctx.lineWidth=2;ctx.strokeRect((ww-vw)/2+vw*.06,(hh-vh)/2+vh*.30,vw*.88,vh*.40);}}}
+     hint(!auto?'撮影ボタンを押すとすぐにカメラが閉じます。':stable>=1?'自動撮影の準備中…':'文字を中央に大きく映してください。手動撮影もできます。');
+   }else{overlay(m);hint(!m?.quad?'紙全体を画面に入れてください。':m.mean<=70?'少し明るい場所で撮影してください。':m.sharp<=90?'ピントを合わせてください。':stable>=1?'自動撮影の準備中…':'紙全体を映してください。手動撮影もできます。');}
+   prev=m;
+   if(auto&&stable>=3&&frames.length>=2){capture(true);return;}
+ }catch(e){console.warn(e);hint('自動検出できません。撮影ボタンを押してください。');}}
+ tick=setTimeout(()=>liveTick(g),160);
+}
 async function capture(auto=false){
  if(busy||!stream||$('video').readyState<2)return;
  clearTimeout(tick);
@@ -77,7 +117,8 @@ async function capture(auto=false){
  }catch(e){stopCamera();status('撮影できませんでした。カメラを開き直してください。');return;}
  // The canvas owns its pixels; do not keep the camera running during OCR.
  lastFrame=saved[0].c;selected=null;
- stopCamera();
+ const released=stopCamera();
+ $('captureNotice').textContent=released?'撮影完了・カメラ停止済み。スマホを動かして大丈夫です。':'撮影完了。画像認識はカメラ映像に依存しません。';
  $('captureNotice').hidden=false;
  if(typeof navigator.vibrate==='function'){try{navigator.vibrate(35);}catch(e){}}
  preview(lastFrame);
@@ -88,8 +129,8 @@ async function capture(auto=false){
    return list;
  });
 }
-$('camera').onclick=async()=>{if(busy||opening)return;if(!navigator.mediaDevices?.getUserMedia){status('カメラを使用するにはHTTPSで開いてください。');return;}opening=true;$('camera').disabled=true;stopCamera();$('captureNotice').hidden=true;let g=generation;try{stream=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:2560},height:{ideal:1440}}});if(g!==generation){stopCamera();return;}$('live').hidden=false;$('autoLabel').hidden=isText();$('video').srcObject=stream;await $('video').play();if(g!==generation||!stream)return;hint('紙全体を画面に入れてください。');liveTick(g);}catch(e){stopCamera();status('カメラを起動できませんでした。ブラウザのカメラ許可を確認してください。');}finally{opening=false;$('camera').disabled=busy;}};
-$('mode').onchange=()=>{stopCamera();$('nameBandLabel').hidden=mode()!=='japanese';$('alternatives').hidden=true;$('raw').value='';$('rawDetails').open=isText();if(isPaddle())status('PaddleOCR：文字の位置を自動検出する別モデルです。初回はモデルの取得が必要です。同じ写真で比較できます。');else if(isText())status('文字認識モード：名札・看板など。カメラで文字を大きく映してください。');else status('予定表モード：紙全体を映してください。');};$('capture').onclick=()=>capture(false);$('stop').onclick=stopCamera;window.addEventListener('pagehide',()=>{stopCamera();HitomePaddle.dispose();if(worker)worker.terminate().catch(()=>{});worker=null;});document.addEventListener('visibilitychange',()=>{if(document.hidden)stopCamera()});
+$('camera').onclick=async()=>{if(busy||opening)return;if(!navigator.mediaDevices?.getUserMedia){status('カメラを使用するにはHTTPSで開いてください。');return;}opening=true;$('camera').disabled=true;stopCamera();$('captureNotice').hidden=true;let g=generation;try{const acquired=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:2560},height:{ideal:1440}}});if(g!==generation){releaseStream(acquired);return;}stream=acquired;$('live').hidden=false;$('autoLabel').hidden=false;$('video').srcObject=stream;await $('video').play();if(g!==generation||!stream)return;hint('紙全体を画面に入れてください。');liveTick(g);}catch(e){stopCamera();status('カメラを起動できませんでした。ブラウザのカメラ許可を確認してください。');}finally{opening=false;$('camera').disabled=busy;}};
+$('mode').onchange=()=>{stopCamera();$('nameBandLabel').hidden=mode()!=='japanese';$('alternatives').hidden=true;$('raw').value='';$('rawDetails').open=isText();if(isPaddle())status('PaddleOCR：文字の位置を自動検出する別モデルです。初回はモデルの取得が必要です。同じ写真で比較できます。');else if(isText())status('文字認識モード：名札・看板など。カメラで文字を大きく映してください。');else status('予定表モード：紙全体を映してください。');};$('auto').onchange=()=>{stable=0;prev=null;frames=[];};$('capture').onclick=()=>capture(false);$('stop').onclick=stopCamera;window.addEventListener('pagehide',()=>{stopCamera();HitomePaddle.dispose();if(worker)worker.terminate().catch(()=>{});worker=null;});document.addEventListener('visibilitychange',()=>{if(document.hidden)stopCamera()});
 function validDate(y,m,d){if(!Number.isInteger(y)||y<1900||y>2100||m<1||m>12||d<1||d>31)return '';let t=new Date(y,m-1,d);return t.getMonth()===m-1&&t.getDate()===d?y+'-'+pad(m)+'-'+pad(d):'';}
 function parseTable(text,year){let out=[],skipped=0;for(let line of text.split(/\r?\n/)){if(!line.trim()||/^日付\s*\|/.test(line))continue;let cells=line.split(/\s*\|\s*/);if(cells.length!==6){skipped++;continue}let [d,weekday,t,title,location,memo]=cells,m=d.match(/^(\d{1,2})\/(\d{1,2})$/),date=m?validDate(year,+m[1],+m[2]):'',ts=HitomeOCR.times(t),mismatch=date&&/^[月火水木金土日]$/.test(weekday)&&'日月火水木金土'[new Date(date+'T12:00:00').getDay()]!==weekday;out.push({title:title==='?'?'':title,date,start:ts[0]||'',end:ts[1]||'',allDay:false,location,memo,weekday,needsReview:!date||!ts[0]||!ts[1]||title==='?'||!title||mismatch});}return {out,skipped};}
 function parseText(text,year,month){let out=[],lastDate='',skipped=0;for(let line of text.normalize('NFKC').split(/\r?\n/)){line=line.trim();if(!line)continue;let m=line.match(/(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日/)||line.match(/(?:(\d{4})[\/.\-])?(\d{1,2})[\/.\-](\d{1,2})(?!\d)/),date='';if(m){year=+(m[1]||year);month=+m[2];date=validDate(year,month,+m[3]);line=line.replace(m[0],' ');if(!date){skipped++;continue}}else{let header=line.match(/^(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月(?:\s*(?:予定|行事|シフト).*)?$/);if(header){year=+(header[1]||year);month=+header[2];lastDate='';continue}let day=line.match(/^(\d{1,2})\s*日(?:\s|\(|$)/);if(day){date=validDate(year,month,+day[1]);line=line.replace(day[0],' ');if(!date){skipped++;continue}}}
