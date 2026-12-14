@@ -1,7 +1,7 @@
 'use strict';
 const $=id=>document.getElementById(id), now=new Date(),pad=n=>String(n).padStart(2,'0');
 $('year').value=now.getFullYear();$('month').value=now.getMonth()+1;
-let selected=null,lastFrame=null,previewUrl=null,events=[],busy=false,worker=null,workerPromise=null,stream=null,opening=false,tick=0,prev=null,stable=0,frames=[],generation=0,workerLang='';
+let torchOn=false,torchChanging=false,torchUntil=0;let selected=null,lastFrame=null,previewUrl=null,events=[],busy=false,worker=null,workerPromise=null,stream=null,opening=false,tick=0,prev=null,stable=0,frames=[],generation=0,workerLang='';
 const mode=()=>$('mode').value, isPaddle=()=>mode()==='paddle', isText=()=>mode()!=='schedule', language=()=>mode()==='japanese'?'jpn':'jpn+eng';
 const status=s=>$('status').textContent=s, hint=s=>$('cameraHint').textContent=s;
 function canvas(w,h){let c=document.createElement('canvas');c.width=w;c.height=h;return c;}
@@ -64,9 +64,27 @@ else{let best=results.reduce((a,b)=>(b.score??-Infinity)>(a.score??-Infinity)?b:
 catch(e){console.error(e);status(isPaddle()?'PaddleOCRを起動または実行できませんでした。初回の通信・端末の空きメモリを確認してください。旧文字認識モードでも試せます。':'読み取りに失敗しました。通信状態や画像を確認してください。');if(isPaddle())await HitomePaddle.dispose();if(worker){await worker.terminate().catch(()=>{});worker=null;}}
 finally{lock(false);stopCamera();}}
 $('ocr').onclick=async()=>{if(busy||(!selected&&!lastFrame))return;try{let c=selected?await fileCanvas(selected):lastFrame;if(!busy)await recognizeFrames([c]);}catch(e){status('画像を開けませんでした。')}};
+
+function torchSupported(track){try{const t=track?.getCapabilities?.().torch;return t===true||(Array.isArray(t)&&t.includes(true));}catch(e){return false;}}
+function torchUI(track=null){const button=$('torch');button.disabled=busy||torchChanging||!torchSupported(track);button.textContent=torchOn?'ライト ON':'ライト OFF';button.setAttribute('aria-pressed',String(torchOn));$('torchHelp').textContent=track&&!torchSupported(track)?'このカメラではライトを操作できません。':'';}
+async function changeTorch(track,on){
+ if(!torchSupported(track)||track.readyState!=='live')return false;
+ const base=track.getConstraints?.()||{},advanced=(base.advanced||[]).map(v=>{let o={...v};delete o.torch;return o;}).filter(v=>Object.keys(v).length);
+ await track.applyConstraints({...base,advanced:[...advanced,{torch:on}]});
+ const actual=track.getSettings?.().torch;
+ return typeof actual==='boolean'?actual===on:true;
+}
+async function toggleTorch(){
+ const track=stream?.getVideoTracks()[0],g=generation;if(torchChanging||busy||!torchSupported(track))return;
+ torchChanging=true;stable=0;prev=null;frames=[];torchUI(track);
+ try{const next=!torchOn;if(!await changeTorch(track,next))throw Error('Torch setting rejected');if(g!==generation)return;torchOn=next;torchUntil=Date.now()+450;}
+ catch(e){if(g===generation){$('torchHelp').textContent='ライトを変更できませんでした。';console.warn(e);}}
+ finally{if(g===generation){torchChanging=false;stable=0;prev=null;frames=[];const message=$('torchHelp').textContent;torchUI(track);if(message)$('torchHelp').textContent=message;}}
+}
+
 function releaseStream(s){const tracks=s?.getTracks?.()||[];for(const t of tracks){try{t.stop();}catch(e){console.warn('Track stop failed',e);}}return tracks;}
 function stopCamera(){
- generation++;clearTimeout(tick);tick=0;
+ generation++;clearTimeout(tick);tick=0;torchOn=false;torchChanging=false;torchUntil=0;torchUI();
  const video=$('video'),attached=video.srcObject,owned=stream;stream=null;
  const tracks=[...releaseStream(owned),...(attached&&attached!==owned?releaseStream(attached):[])];
  try{video.pause();}catch(e){}
@@ -114,6 +132,7 @@ function textReady(m){
 function liveTick(g){
  if(g!==generation||!stream||busy)return;
  const v=$('video');
+ if(torchChanging||Date.now()<torchUntil){tick=setTimeout(()=>liveTick(g),160);return;}
  if(v.readyState>=2){try{
    const m=HitomeScan.measure(v),motion=HitomeScan.movement(prev,m),text=isText(),auto=$('auto').checked;
    const glare=glareInfo(m);let good=!!m&&!glare.likely&&(text?textReady(m):!!m.quad&&m.mean>70&&m.sharp>90)&&motion<6;
@@ -129,7 +148,7 @@ function liveTick(g){
  tick=setTimeout(()=>liveTick(g),160);
 }
 async function capture(auto=false){
- if(busy||!stream||$('video').readyState<2)return;
+ if(busy||torchChanging||!stream||$('video').readyState<2)return;
  clearTimeout(tick);
  let saved=auto?frames.slice().sort((a,b)=>b.quality-a.quality).slice(0,2):[];
  try{
@@ -150,8 +169,8 @@ async function capture(auto=false){
    return list;
  });
 }
-$('camera').onclick=async()=>{if(busy||opening)return;if(!navigator.mediaDevices?.getUserMedia){status('カメラを使用するにはHTTPSで開いてください。');return;}opening=true;$('camera').disabled=true;stopCamera();$('captureNotice').hidden=true;let g=generation;try{const acquired=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:2560},height:{ideal:1440}}});if(g!==generation){releaseStream(acquired);return;}stream=acquired;$('live').hidden=false;$('autoLabel').hidden=false;$('video').srcObject=stream;await $('video').play();if(g!==generation||!stream)return;hint('紙全体を画面に入れてください。');liveTick(g);}catch(e){stopCamera();status('カメラを起動できませんでした。ブラウザのカメラ許可を確認してください。');}finally{opening=false;$('camera').disabled=busy;}};
-$('mode').onchange=()=>{stopCamera();$('nameBandLabel').hidden=mode()!=='japanese';$('alternatives').hidden=true;$('raw').value='';$('rawDetails').open=isText();if(isPaddle())status('PaddleOCR：文字の位置を自動検出する別モデルです。初回はモデルの取得が必要です。同じ写真で比較できます。');else if(isText())status('文字認識モード：名札・看板など。カメラで文字を大きく映してください。');else status('予定表モード：紙全体を映してください。');};$('auto').onchange=()=>{stable=0;prev=null;frames=[];};$('capture').onclick=()=>capture(false);$('stop').onclick=stopCamera;window.addEventListener('pagehide',()=>{stopCamera();HitomePaddle.dispose();if(worker)worker.terminate().catch(()=>{});worker=null;});document.addEventListener('visibilitychange',()=>{if(document.hidden)stopCamera()});
+$('camera').onclick=async()=>{if(busy||opening)return;if(!navigator.mediaDevices?.getUserMedia){status('カメラを使用するにはHTTPSで開いてください。');return;}opening=true;$('camera').disabled=true;stopCamera();$('captureNotice').hidden=true;let g=generation;try{const acquired=await navigator.mediaDevices.getUserMedia({audio:false,video:{facingMode:{ideal:'environment'},width:{ideal:2560},height:{ideal:1440}}});if(g!==generation){releaseStream(acquired);return;}stream=acquired;torchUI(stream.getVideoTracks()[0]);$('live').hidden=false;$('autoLabel').hidden=false;$('video').srcObject=stream;await $('video').play();if(g!==generation||!stream)return;hint('紙全体を画面に入れてください。');liveTick(g);}catch(e){stopCamera();status('カメラを起動できませんでした。ブラウザのカメラ許可を確認してください。');}finally{opening=false;$('camera').disabled=busy;}};
+$('mode').onchange=()=>{stopCamera();$('nameBandLabel').hidden=mode()!=='japanese';$('alternatives').hidden=true;$('raw').value='';$('rawDetails').open=isText();if(isPaddle())status('PaddleOCR：文字の位置を自動検出する別モデルです。初回はモデルの取得が必要です。同じ写真で比較できます。');else if(isText())status('文字認識モード：名札・看板など。カメラで文字を大きく映してください。');else status('予定表モード：紙全体を映してください。');};$('torch').onclick=toggleTorch;$('auto').onchange=()=>{stable=0;prev=null;frames=[];};$('capture').onclick=()=>capture(false);$('stop').onclick=stopCamera;window.addEventListener('pagehide',()=>{stopCamera();HitomePaddle.dispose();if(worker)worker.terminate().catch(()=>{});worker=null;});document.addEventListener('visibilitychange',()=>{if(document.hidden)stopCamera()});
 function validDate(y,m,d){if(!Number.isInteger(y)||y<1900||y>2100||m<1||m>12||d<1||d>31)return '';let t=new Date(y,m-1,d);return t.getMonth()===m-1&&t.getDate()===d?y+'-'+pad(m)+'-'+pad(d):'';}
 function parseTable(text,year){let out=[],skipped=0;for(let line of text.split(/\r?\n/)){if(!line.trim()||/^日付\s*\|/.test(line))continue;let cells=line.split(/\s*\|\s*/);if(cells.length!==6){skipped++;continue}let [d,weekday,t,title,location,memo]=cells,m=d.match(/^(\d{1,2})\/(\d{1,2})$/),date=m?validDate(year,+m[1],+m[2]):'',ts=HitomeOCR.times(t),mismatch=date&&/^[月火水木金土日]$/.test(weekday)&&'日月火水木金土'[new Date(date+'T12:00:00').getDay()]!==weekday;out.push({title:title==='?'?'':title,date,start:ts[0]||'',end:ts[1]||'',allDay:false,location,memo,weekday,needsReview:!date||!ts[0]||!ts[1]||title==='?'||!title||mismatch});}return {out,skipped};}
 function parseText(text,year,month){let out=[],lastDate='',skipped=0;for(let line of text.normalize('NFKC').split(/\r?\n/)){line=line.trim();if(!line)continue;let m=line.match(/(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月\s*(\d{1,2})\s*日/)||line.match(/(?:(\d{4})[\/.\-])?(\d{1,2})[\/.\-](\d{1,2})(?!\d)/),date='';if(m){year=+(m[1]||year);month=+m[2];date=validDate(year,month,+m[3]);line=line.replace(m[0],' ');if(!date){skipped++;continue}}else{let header=line.match(/^(?:(\d{4})\s*年\s*)?(\d{1,2})\s*月(?:\s*(?:予定|行事|シフト).*)?$/);if(header){year=+(header[1]||year);month=+header[2];lastDate='';continue}let day=line.match(/^(\d{1,2})\s*日(?:\s|\(|$)/);if(day){date=validDate(year,month,+day[1]);line=line.replace(day[0],' ');if(!date){skipped++;continue}}}
