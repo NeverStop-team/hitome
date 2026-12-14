@@ -31,8 +31,8 @@ function render(){
 function rebuildGroups(rs,old){let m=new Map();for(let r of rs.values())for(let f of r.faces||[]){let g=m.get(f.personId);if(!g){let prev=old.find(p=>p.id===f.personId);g={id:f.personId,name:prev?.name||'',samples:[],thumb:f.thumb};m.set(g.id,g);}if(g.samples.length<12)g.samples.push(f.descriptor);}return [...m.values()];}
 async function readSnapshot(light=true){return new Promise((res,rej)=>{
  let tx=db.transaction(['records','people']),saved=[],groups=[],r=tx.objectStore('records').openCursor(),p=tx.objectStore('people').openCursor();
- r.onsuccess=()=>{let c=r.result;if(c){let v=c.value;saved.push(light?{id:v.id,key:v.key,faces:(v.faces||[]).map(f=>({personId:f.personId}))}:v);c.continue();}};
- p.onsuccess=()=>{let c=p.result;if(c){let v=c.value;groups.push(light?{id:v.id,name:v.name,thumb:v.thumb}:v);c.continue();}};
+ r.onsuccess=()=>{let c=r.result;if(c){let v=c.value;if(v&&typeof v.id==='string'&&Array.isArray(v.faces)){saved.push(light?{id:v.id,key:v.key,faces:v.faces.filter(f=>f&&typeof f.personId==='string').map(f=>({personId:f.personId}))}:v);}c.continue();}};
+ p.onsuccess=()=>{let c=p.result;if(c){let v=c.value;if(v&&typeof v.id==='string')groups.push(light?{id:v.id,name:v.name,thumb:v.thumb}:v);c.continue();}};
  tx.oncomplete=()=>res([saved,groups]);tx.onerror=()=>rej(tx.error);tx.onabort=()=>rej(tx.error||Error('分類データの読み込み中断'));
 });}
 async function refresh(){if(!db)return;if(refreshing){pendingRefresh=true;return;}refreshing=true;try{
@@ -41,16 +41,16 @@ async function refresh(){if(!db)return;if(refreshing){pendingRefresh=true;return
  access=data.access;
  if(data.error){msg(data.error+'。取得できた項目を表示します。');if(!data.items?.length&&access!=='none')return;}
  if(!Array.isArray(data.items))throw Error('Invalid media response');
- photos=data.items;
+ photos=data.items.filter(p=>p&&typeof p.id==='string'&&typeof p.key==='string'&&typeof p.path==='string');
  let available=new Map(photos.map(p=>[p.id,p.key]));
- records=new Map([...records].filter(([id,r])=>available.get(id)===r.key));
+ records=new Map([...records].filter(([id,r])=>r&&available.has(id)&&available.get(id)===r.key));
  let visible=new Set([...records.values()].flatMap(r=>r.faces.map(f=>f.personId)));
  people=people.filter(g=>visible.has(g.id));selected=new Set([...selected].filter(id=>visible.has(id)));render();
  try{
   let [saved,groups]=await readSnapshot(true);
-  records=new Map(saved.filter(r=>available.get(r.id)===r.key));
+  records=new Map(saved.filter(r=>r&&available.has(r.id)&&available.get(r.id)===r.key).map(r=>[r.id,r]));
   visible=new Set([...records.values()].flatMap(r=>r.faces.map(f=>f.personId)));
-  people=groups.filter(g=>visible.has(g.id));selected=new Set([...selected].filter(id=>visible.has(id)));
+  people=groups.filter(g=>g&&visible.has(g.id));selected=new Set([...selected].filter(id=>visible.has(id)));
   mergeSelected=new Set([...mergeSelected].filter(id=>visible.has(id)));
   render();
  }catch(e){console.error('IndexedDB',e);msg('分類データの読み込みに失敗しました。写真・動画一覧は引き続き使えます。');}
