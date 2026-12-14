@@ -18,6 +18,8 @@ import java.util.*;
 final class GalleryAccess {
  static final String HOST="appassets.androidplatform.net", ORIGIN="https://"+HOST;
  private final Context context;
+ private final NativeFaceDetector nativeDetector=new NativeFaceDetector();
+ void close(){nativeDetector.close();}
  GalleryAccess(Context c){context=c;}
   private boolean granted(String permission){return context.checkSelfPermission(permission)==PackageManager.PERMISSION_GRANTED;}
  boolean fullImages(){return Build.VERSION.SDK_INT>=33?granted(Manifest.permission.READ_MEDIA_IMAGES):granted(Manifest.permission.READ_EXTERNAL_STORAGE);}
@@ -38,22 +40,28 @@ final class GalleryAccess {
  }
  private WebResourceResponse error(int status,String reason){return new WebResourceResponse("text/plain","UTF-8",status,reason,Collections.emptyMap(),new ByteArrayInputStream(reason.getBytes(java.nio.charset.StandardCharsets.UTF_8)));}
  private WebResourceResponse picture(String volume,String id,String size,boolean video)throws IOException{
-  Uri uri=mediaUri(volume,id,video);int n=size.equals("thumb")?360:size.equals("scan")?1600:2048;
-  if(!size.equals("thumb")&&!size.equals("scan")&&!size.equals("view"))return error(400,"Bad size");
+  Uri uri=mediaUri(volume,id,video);boolean fast=size.equals("fastscan");int n=size.equals("thumb")?360:(size.equals("scan")||fast)?1600:2048;
+  if(!size.equals("thumb")&&!size.equals("scan")&&!size.equals("view")&&!fast)return error(400,"Bad size");
   Bitmap b=context.getContentResolver().loadThumbnail(uri,new Size(n,n),null);
-  return jpeg(b,size.equals("thumb")?82:94);
+  return jpeg(b,size.equals("thumb")?82:94,fast);
  }
- private WebResourceResponse jpeg(Bitmap b,int quality)throws IOException{
+ private WebResourceResponse jpeg(Bitmap b,int quality,boolean fast)throws IOException{
   if(b==null)return error(404,"No frame");
-  try(ByteArrayOutputStream out=new ByteArrayOutputStream()){if(!b.compress(Bitmap.CompressFormat.JPEG,quality,out))return error(500,"Decode failed");return response("image/jpeg",new ByteArrayInputStream(out.toByteArray()),false);}finally{b.recycle();}
+  try(ByteArrayOutputStream out=new ByteArrayOutputStream()){
+   String boxes=fast?nativeDetector.detect(b):null;
+   if(!b.compress(Bitmap.CompressFormat.JPEG,quality,out))return error(500,"Decode failed");
+   WebResourceResponse res=response("image/jpeg",new ByteArrayInputStream(out.toByteArray()),false);
+   if(boxes!=null){Map<String,String> headers=new HashMap<>(res.getResponseHeaders());headers.put("X-Hitome-Faces",boxes);res.setResponseHeaders(headers);}
+   return res;
+  }finally{b.recycle();}
  }
- private WebResourceResponse frame(String volume,String id,String position)throws IOException{
+ private WebResourceResponse frame(String volume,String id,String position,boolean fast)throws IOException{
   Uri uri=mediaUri(volume,id,true);long ms=Long.parseLong(position);if(ms<0||ms>86400000L)return error(400,"Bad timestamp");
   MediaMetadataRetriever r=new MediaMetadataRetriever();try{
    r.setDataSource(context,uri);
    int w=Integer.parseInt(r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)),h=Integer.parseInt(r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT));
    double s=Math.min(1,1280.0/Math.max(w,h));Bitmap b=r.getScaledFrameAtTime(ms*1000L,MediaMetadataRetriever.OPTION_CLOSEST,Math.max(1,(int)(w*s)),Math.max(1,(int)(h*s)));
-   return jpeg(b,92);
+   return jpeg(b,92,fast);
   }finally{r.release();}
  }
  private void query(JSONArray items,boolean video)throws Exception{
@@ -81,12 +89,17 @@ final class GalleryAccess {
  WebResourceResponse intercept(WebResourceRequest req,boolean worker){
   Uri u=req.getUrl();if(!"https".equals(u.getScheme())||!HOST.equals(u.getHost())||!"GET".equals(req.getMethod()))return error(403,"Blocked");
   List<String> path=u.getPathSegments();try{
-   if(path.size()==4&&("photo".equals(path.get(0))||"video".equals(path.get(0))))return picture(path.get(1),path.get(2),path.get(3),"video".equals(path.get(0)));
-   if(path.size()==5&&"video".equals(path.get(0))&&"frame".equals(path.get(3)))return frame(path.get(1),path.get(2),path.get(4));
+   if(path.size()==4&&("photo".equals(path.get(0))||"video".equals(path.get(0)))){
+    if("fastscan".equals(path.get(3))&&!worker)return error(403,"Blocked");
+    return picture(path.get(1),path.get(2),path.get(3),"video".equals(path.get(0)));
+   }
+   if(path.size()==5&&"video".equals(path.get(0))&&("frame".equals(path.get(3))||"fastframe".equals(path.get(3)))){
+    if(!worker)return error(403,"Blocked");return frame(path.get(1),path.get(2),path.get(4),"fastframe".equals(path.get(3)));
+   }
    if(path.size()>=2&&"app".equals(path.get(0))){
     String rel=String.join("/",path.subList(1,path.size()));
     if(rel.contains("..")||rel.contains("\\")||!rel.matches("[a-zA-Z0-9_./-]+"))return error(403,"Blocked");
-    if(worker&&!(rel.equals("scan-worker.html")||rel.equals("scan-worker.js")||rel.equals("photo-engine.js")||rel.startsWith("ai/")))return error(403,"Blocked");
+    if(worker&&!(rel.equals("scan-worker.html")||rel.equals("scan-worker.js")||rel.equals("photo-engine.js")||rel.equals("fast-engine.js")||rel.startsWith("ai/")))return error(403,"Blocked");
     String mime=rel.endsWith(".html")?"text/html":rel.endsWith(".js")?"application/javascript":rel.endsWith(".css")?"text/css":rel.endsWith(".json")?"application/json":"application/octet-stream";
     return response(mime,context.getAssets().open(rel),true);
    }

@@ -13,7 +13,7 @@ function avatar(g){if(!(g.thumb instanceof Blob))return el('div','avatar');let u
 function person(g){let b=el('button','person'+(selected.has(g.id)?' active':''));b.append(avatar(g),el('span','',nameOf(g)),el('small','',count(g.id)+'枚'));b.onclick=()=>selectPerson(g.id);return b;}
 function selectPerson(id){tab='photos';selected.has(id)?selected.delete(id):selected.add(id);limit=120;render();}
 function setTab(t){tab=t;selected.clear();mergeSelected.clear();limit=120;render();}
-function lock(v){busy=v;$('refresh').disabled=false;$('reset').disabled=v;$('cancel').disabled=false;if(!v)$('job').hidden=true;render();}
+function lock(v){busy=v;$('refresh').disabled=false;$('scanMode').disabled=v;$('reset').disabled=v;$('cancel').disabled=false;if(!v)$('job').hidden=true;render();}
 function render(){
  counts=new Map();for(let p of photos)for(let id of ids(p))counts.set(id,(counts.get(id)||0)+1);
  for(let u of urls)URL.revokeObjectURL(u);urls=[];
@@ -65,7 +65,7 @@ async function poll(){
  lastRevision=s.revision;
  }catch(e){console.warn(e);}finally{polling=false;}
 }
-function scan(){if(busy||refreshing||access==='none')return;msg('');if(NativeGallery.startScan()){scanWasActive=true;lock(true);job('AIを準備中…',0);poll();}else poll();}
+function scan(){if(busy||refreshing||access==='none')return;msg('');if(NativeGallery.startScan($('scanMode').value==='fast')){scanWasActive=true;lock(true);job('AIを準備中…',0);poll();}else poll();}
 async function rename(g){if(busy||refreshing)return;let n=prompt('人物の名前',g.name);if(n===null)return;try{await write((r,p)=>{let q=p.get(g.id);q.onsuccess=()=>{if(q.result)p.put({...q.result,name:n.trim().slice(0,80)});};});await refresh();}catch(e){msg('保存できませんでした。');}}
 async function merge(){if(busy||refreshing||mergeSelected.size<2)return;let list=[...mergeSelected],id=list[0];if(!confirm('選択した人物を統合しますか？'))return;lock(true);try{
  let [saved,groups]=await readSnapshot(false),target=groups.find(g=>g.id===id);if(!target)throw Error('Missing target');
@@ -76,5 +76,6 @@ async function merge(){if(busy||refreshing||mergeSelected.size<2)return;let list
 function view(p){$('viewName').textContent=p.name;$('viewImage').src=p.path+'view';$('playVideo').hidden=p.type!=='video';$('playVideo').onclick=()=>NativeGallery.playVideo(p.path);$('viewPeople').replaceChildren();for(let id of ids(p)){let g=people.find(g=>g.id===id);if(g){let b=el('button','chip',nameOf(g));b.onclick=()=>{$('viewer').close();selected.clear();selectPerson(id);};$('viewPeople').append(b);}}$('viewer').showModal();}
 window.closePhoto=()=>{for(let id of ['viewer','settingsDialog'])if($(id).open){$(id).close();return true;}return false;};$('viewer').onclose=()=>$('viewImage').removeAttribute('src');
 $('allow').onclick=$('morePermission').onclick=()=>NativeGallery.requestAccess();$('permissionSettings').onclick=$('changeAccess').onclick=()=>NativeGallery.openSettings();$('refresh').onclick=refresh;$('scan').onclick=scan;$('cancel').onclick=()=>{NativeGallery.stopScan();$('cancel').disabled=true;};$('allPeople').onclick=()=>setTab('people');$('merge').onclick=merge;$('search').oninput=$('sort').onchange=$('mediaType').onchange=()=>{limit=120;render();};$('more').onclick=()=>{limit+=120;render();};$('closeView').onclick=()=>$('viewer').close();$('settings').onclick=()=>$('settingsDialog').showModal();$('closeSettings').onclick=()=>$('settingsDialog').close();document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>setTab(b.dataset.tab));
+$('scanMode').value=localStorage.getItem('hitome-scan-mode')==='accurate'?'accurate':'fast';$('scanMode').onchange=()=>localStorage.setItem('hitome-scan-mode',$('scanMode').value);
 $('reset').onclick=async()=>{if(busy||!confirm('顔の分類データだけを削除しますか？'))return;try{await write((r,p)=>{r.clear();p.clear();});records.clear();people=[];selected.clear();mergeSelected.clear();$('settingsDialog').close();render();}catch(e){msg('削除に失敗しました。');}};
 (async()=>{try{db=await openDB();await poll();await refresh();setInterval(poll,1200);document.addEventListener('visibilitychange',()=>{if(!document.hidden){poll();refresh();}});}catch(e){msg('アプリ内の保存領域を開けません。');}})();

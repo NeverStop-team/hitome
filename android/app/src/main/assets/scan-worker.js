@@ -1,5 +1,5 @@
 'use strict';
-const F=HitomeFaces,C=ScanControl;
+const F=HitomeFaces,C=ScanControl,H=HitomeFast,fast=C.fast();
 function openDB(){return new Promise((res,rej)=>{let q=indexedDB.open('hitome-native-faces',1);q.onupgradeneeded=()=>{q.result.createObjectStore('records',{keyPath:'id'});q.result.createObjectStore('people',{keyPath:'id'});};q.onsuccess=()=>res(q.result);q.onerror=()=>rej(q.error);});}
 function snapshot(db){return new Promise((res,rej)=>{let tx=db.transaction(['records','people']),r=tx.objectStore('records').getAll(),g=tx.objectStore('people').getAll();tx.oncomplete=()=>res([r.result,g.result]);tx.onerror=()=>rej(tx.error);});}
 function save(db,item,changed){return new Promise((res,rej)=>{let tx=db.transaction(['records','people'],'readwrite');tx.oncomplete=res;tx.onabort=()=>rej(tx.error||Error('保存中断'));tx.onerror=()=>rej(tx.error);tx.objectStore('records').put(item);for(let g of changed)tx.objectStore('people').put(g);});}
@@ -18,17 +18,22 @@ function videoTimes(duration){
  let known=new Set(clean.map(r=>r.id)),todo=data.items.filter(p=>!known.has(p.id));total=todo.length;
  C.progress(0,total,0,'AIを準備中…');if(!total){C.complete('すべての写真・動画を分類済みです。');return;}if(C.cancelled()){C.complete('分類を中止しました。');return;}
  await F.load();
+ const photoPath=p=>p.path+(fast?'fastscan':'scan');
+ let pending=null;
  for(let i=0;i<todo.length&&!C.cancelled();i++){
-  let p=todo[i];C.progress(done,total,failed,'顔を解析中 '+(done+failed)+' / '+total);
+  let p=todo[i];C.progress(done,total,failed,(fast?'高速解析中 ':'顔を解析中 ')+(done+failed)+' / '+total);
   try{
-   let next=groups.map(g=>({...g,samples:g.samples.slice()})),faces=[];
+   let state=H.begin(groups),faces=[];
    if(p.type==='video'){
     let duration=Math.max(0,p.duration||0),times=videoTimes(duration),ok=0,failedFrames=0,byPerson=new Map();
+    const framePath=t=>p.path+(fast?'fastframe/':'frame/')+t;
+    let framePending=H.prefetch(framePath(times[0]));
     for(let k=0;k<times.length&&!C.cancelled();k++){
      C.progress(done,total,failed,'動画を解析中 '+(done+failed+1)+' / '+total+' · '+(k+1)+' / '+times.length+'フレーム');
      try{
-      let r=await fetch(p.path+'frame/'+times[k]);if(!r.ok)throw Error('動画フレーム取得失敗');
-      let frameFaces=await F.detect(await r.blob());F.assign(frameFaces,next,()=>crypto.randomUUID());ok++;
+      let current=framePending||H.prefetch(framePath(times[k]));framePending=k+1<times.length?H.prefetch(framePath(times[k+1])):null;
+      let r=await H.take(current);if(C.cancelled())break;
+      let frameFaces=await H.detect(r.blob,r.header,fast);H.assign(frameFaces,state,()=>crypto.randomUUID());ok++;
       for(let f of frameFaces){let prev=byPerson.get(f.personId);if(!prev||f.confidence>prev.confidence)byPerson.set(f.personId,f);}
      }catch(e){console.warn(e);failedFrames++;}
      await new Promise(r=>setTimeout(r,0));
@@ -36,12 +41,14 @@ function videoTimes(duration){
     if(C.cancelled())break;if(!ok||failedFrames)throw Error('動画の一部フレームを読み込めませんでした');
     faces=[...byPerson.values()];
    }else{
-    let r=await fetch(p.path+'scan');if(!r.ok)throw Error('画像取得失敗');faces=await F.detect(await r.blob());if(C.cancelled())break;F.assign(faces,next,()=>crypto.randomUUID());
+    let current=pending||H.prefetch(photoPath(p));pending=i+1<todo.length&&todo[i+1].type!=='video'?H.prefetch(photoPath(todo[i+1])):null;
+    let r=await H.take(current);if(C.cancelled())break;faces=await H.detect(r.blob,r.header,fast);if(C.cancelled())break;H.assign(faces,state,()=>crypto.randomUUID());
    }
-   const changedIds=new Set(faces.map(f=>f.personId));await save(db,{id:p.id,key:p.key,faces},next.filter(g=>changedIds.has(g.id)));groups=next;done++;
+   if(C.cancelled())break;await save(db,{id:p.id,key:p.key,faces},[...state.changed.values()]);groups=state.list;done++;
   }catch(e){console.warn(e);if(e?.name==='QuotaExceededError'||e?.name==='UnknownError')throw e;failed++;}
-  C.progress(done,total,failed,'顔を解析中 '+(done+failed)+' / '+total);
+  C.progress(done,total,failed,(fast?'高速解析中 ':'顔を解析中 ')+(done+failed)+' / '+total);
   await new Promise(r=>setTimeout(r,0));
  }
+ console.info('Hitome scan stats '+JSON.stringify(H.stats()));
  C.complete(done+'件を解析'+(failed?'・失敗 '+failed+'件（再試行可能）':'')+(C.cancelled()?'（中止）':'')+'。');
  }catch(e){console.error(e);C.complete('分類を中断しました（'+done+'枚完了）。続きから再開できます。');}finally{db?.close();}})();
